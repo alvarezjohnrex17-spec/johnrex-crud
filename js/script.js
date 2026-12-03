@@ -1,4 +1,3 @@
-const STORAGE_KEY = 'johnrex-crud.contacts.v1';
 const app = document.querySelector('#app');
 const notice = document.querySelector('#notice');
 const topNote = document.querySelector('#top-note');
@@ -8,10 +7,42 @@ let contacts = [];
 let currentView = initialParams.get('view') === 'contacts' ? 'contacts' : 'form';
 let editingId = initialParams.get('edit');
 let searchQuery = initialParams.get('q') ?? '';
-let storageReady = true;
 
 if (editingId) {
     currentView = 'form';
+}
+
+async function apiRequest(method, data) {
+    const response = await fetch('api.php', {
+        method,
+        headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+        },
+        body: data ? JSON.stringify(data) : undefined,
+    });
+    let result;
+
+    try {
+        result = await response.json();
+    } catch {
+        throw new Error('The server returned an invalid response. Make sure Apache and PHP are running.');
+    }
+
+    if (!response.ok) {
+        throw new Error(result.error || `The request failed (${response.status}).`);
+    }
+
+    return result;
+}
+
+async function loadContacts() {
+    const result = await apiRequest('GET');
+    if (!Array.isArray(result.contacts)) {
+        throw new Error('The server returned an invalid contacts list.');
+    }
+
+    return result.contacts.map((contact) => ({ ...contact, id: String(contact.id) }));
 }
 
 function escapeHtml(value) {
@@ -51,45 +82,6 @@ function syncUrl() {
     window.history.replaceState(null, '', url);
 }
 
-function readContacts() {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored === null) {
-        return [];
-    }
-
-    const parsed = JSON.parse(stored);
-    if (!Array.isArray(parsed) || parsed.some((contact) =>
-        !contact || typeof contact.id !== 'string' || typeof contact.name !== 'string' ||
-        typeof contact.email !== 'string' || typeof contact.company !== 'string' ||
-        typeof contact.phone !== 'string' || typeof contact.notes !== 'string'
-    )) {
-        throw new Error('Saved contact data is not in the expected format.');
-    }
-
-    return parsed;
-}
-
-function saveContacts(nextContacts) {
-    if (!storageReady) {
-        showNotice('Saved contact data could not be loaded, so changes were not saved.', 'error');
-        return false;
-    }
-
-    try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(nextContacts));
-        return true;
-    } catch (error) {
-        showNotice(`Could not save contacts in this browser: ${error.message}`, 'error');
-        return false;
-    }
-}
-
-function makeId() {
-    return typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
 function renderForm() {
     const contact = editingId ? contacts.find((item) => item.id === editingId) : null;
     if (editingId && !contact) {
@@ -118,7 +110,7 @@ function renderForm() {
                     <label for="phone">Phone</label>
                     <input id="phone" name="phone" type="tel" maxlength="40" value="${value('phone')}" placeholder="+1 555 0100">
                     <label for="notes">Notes</label>
-                    <textarea id="notes" name="notes" placeholder="Anything worth rememberingâ€¦">${value('notes')}</textarea>
+                    <textarea id="notes" name="notes" maxlength="10000" placeholder="Anything worth remembering…">${value('notes')}</textarea>
                     <div class="form-actions">
                         <button class="btn primary" type="submit">${contact ? 'Save changes' : 'Add contact'}</button>
                         ${contact ? '<button class="btn muted" type="button" data-action="cancel">Cancel</button>' : ''}
@@ -139,8 +131,8 @@ function renderDirectory() {
         return `
             <tr>
                 <td><div class="person"><div class="avatar">${escapeHtml(initials)}</div><div><strong>${escapeHtml(contact.name)}</strong><small>${escapeHtml(contact.email)}</small></div></div></td>
-                <td class="company">${escapeHtml(contact.company || 'â€”')}</td>
-                <td>${escapeHtml(contact.phone || 'â€”')}</td>
+                <td class="company">${escapeHtml(contact.company || '—')}</td>
+                <td>${escapeHtml(contact.phone || '—')}</td>
                 <td><div class="actions">
                     <button class="btn soft icon-btn" type="button" data-action="edit" data-id="${escapeHtml(contact.id)}">Edit</button>
                     <button class="btn danger icon-btn" type="button" data-action="delete" data-id="${escapeHtml(contact.id)}">Delete</button>
@@ -163,11 +155,11 @@ function renderDirectory() {
                 <div class="panel-head">
                     <div>
                         <h2>Contact directory</h2>
-                        <div class="count">${searchQuery ? `Matching â€œ${escapeHtml(searchQuery)}â€` : 'Your people and their details'}</div>
+                        <div class="count">${searchQuery ? `Matching “${escapeHtml(searchQuery)}”` : 'Your people and their details'}</div>
                     </div>
                     <div class="directory-tools">
                         <form class="search" id="search-form">
-                            <input type="search" name="q" value="${escapeHtml(searchQuery)}" placeholder="Search contactsâ€¦" aria-label="Search contacts">
+                            <input type="search" name="q" value="${escapeHtml(searchQuery)}" placeholder="Search contacts…" aria-label="Search contacts">
                             <button class="btn muted" type="submit">Search</button>
                             ${searchQuery ? '<button class="btn muted" type="button" data-action="clear-search">Clear</button>' : ''}
                         </form>
@@ -195,7 +187,7 @@ function render() {
     }
 }
 
-function saveContact(form) {
+async function saveContact(form) {
     if (!form.reportValidity()) {
         return;
     }
@@ -203,7 +195,7 @@ function saveContact(form) {
     const values = new FormData(form);
     const id = String(values.get('id') || '');
     const contact = {
-        id: id || makeId(),
+        ...(id ? { id } : {}),
         name: String(values.get('name') || '').trim(),
         email: String(values.get('email') || '').trim(),
         company: String(values.get('company') || '').trim(),
@@ -212,25 +204,25 @@ function saveContact(form) {
     };
 
     if (!contact.name || contact.name.length > 120 || contact.email.length > 190 ||
-        contact.company.length > 120 || contact.phone.length > 40) {
+        contact.company.length > 120 || contact.phone.length > 40 || contact.notes.length > 10000) {
         showNotice('Please check the contact details and character limits.', 'error');
         return;
     }
 
     const isEditing = Boolean(id);
-    const nextContacts = isEditing
-        ? contacts.map((item) => item.id === id ? contact : item)
-        : [contact, ...contacts];
-
     if (isEditing && !contacts.some((item) => item.id === id)) {
         showNotice('That contact could not be found.', 'error');
         return;
     }
-    if (!saveContacts(nextContacts)) {
+
+    try {
+        await apiRequest(isEditing ? 'PUT' : 'POST', contact);
+        contacts = await loadContacts();
+    } catch (error) {
+        showNotice(`Could not save contact: ${error.message}`, 'error');
         return;
     }
 
-    contacts = nextContacts;
     editingId = null;
     searchQuery = '';
     currentView = 'contacts';
@@ -239,14 +231,14 @@ function saveContact(form) {
     showNotice(isEditing ? 'Contact updated.' : 'Contact added to your directory.');
 }
 
-app.addEventListener('submit', (event) => {
+app.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!(event.target instanceof HTMLFormElement)) {
         return;
     }
 
     if (event.target.matches('#contact-form')) {
-        saveContact(event.target);
+        await saveContact(event.target);
     } else if (event.target.matches('#search-form')) {
         searchQuery = String(new FormData(event.target).get('q') || '').trim();
         syncUrl();
@@ -254,7 +246,7 @@ app.addEventListener('submit', (event) => {
     }
 });
 
-app.addEventListener('click', (event) => {
+app.addEventListener('click', async (event) => {
     if (!(event.target instanceof Element)) {
         return;
     }
@@ -290,25 +282,33 @@ app.addEventListener('click', (event) => {
         if (!window.confirm('Delete this contact? This cannot be undone.')) {
             return;
         }
-        const nextContacts = contacts.filter((contact) => contact.id !== id);
-        if (!saveContacts(nextContacts)) {
+
+        try {
+            await apiRequest('DELETE', { id });
+            contacts = await loadContacts();
+        } catch (error) {
+            showNotice(`Could not delete contact: ${error.message}`, 'error');
             return;
         }
-        contacts = nextContacts;
+
         renderDirectory();
         showNotice('Contact deleted.');
     }
 });
 
-try {
-    contacts = readContacts();
-} catch (error) {
-    storageReady = false;
-    showNotice(`Could not load saved contacts: ${error.message}`, 'error');
+async function initialize() {
+    try {
+        contacts = await loadContacts();
+    } catch (error) {
+        if (editingId) {
+            editingId = null;
+            currentView = 'contacts';
+            syncUrl();
+        }
+        showNotice(`Could not load contacts: ${error.message}`, 'error');
+    }
+
+    render();
 }
 
-if (storageReady) {
-    render();
-} else {
-    renderForm();
-}
+initialize();
